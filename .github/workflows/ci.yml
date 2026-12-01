@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Rust checks and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libssl-dev
+      - name: Install TensorFlow C library
+        # tensorflow-sys discovers this via pkg-config before attempting a GPU download.
+        # CPU linking exercises the Rust code without requiring CUDA or a GPU runner.
+        run: |
+          curl --fail --location --retry 3 \
+            https://storage.googleapis.com/tensorflow/libtensorflow/libtensorflow-cpu-linux-x86_64-2.13.0.tar.gz \
+            --output "$RUNNER_TEMP/libtensorflow.tar.gz"
+          echo "f88d5c4b00371513945b7d378470b51f3f840c532106822e94bd87605b9fd4db  $RUNNER_TEMP/libtensorflow.tar.gz" | sha256sum --check
+          sudo tar -xzf "$RUNNER_TEMP/libtensorflow.tar.gz" -C /usr/local
+          sudo ldconfig
+          sudo mkdir -p /usr/local/lib/pkgconfig
+          cat <<'EOF' | sudo tee /usr/local/lib/pkgconfig/tensorflow.pc
+          prefix=/usr/local
+          libdir=${prefix}/lib
+          includedir=${prefix}/include
+          Name: TensorFlow
+          Description: TensorFlow C library
+          Version: 2.13.0
+          Libs: -L${libdir} -ltensorflow
+          Cflags: -I${includedir}
+          EOF
+          pkg-config --modversion tensorflow
+      - name: Check all targets
+        run: cargo check --workspace --all-targets --locked
+      - name: Run tests
+        run: cargo test --workspace --locked
